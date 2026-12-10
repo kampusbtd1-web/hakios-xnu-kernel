@@ -18,14 +18,56 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Read build.config.qemu, conventions.h and run.c (1-225)
+      - name: Make room on the runner
         run: |
-          echo "================ build.config.qemu ================"
-          cat build.config.qemu
-          echo "================ build.config.loader ================"
-          cat build.config.loader
-          echo "================ arch/arm64/boot/src/conventions.h ================"
-          cat arch/arm64/boot/src/conventions.h
-          echo "================ arch/arm64/boot/src/run.c (1-225) ================"
-          sed -n '1,225p' arch/arm64/boot/src/run.c
-          exit 1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Screen shape
+        if: inputs.preset != 'iphone-x'
+        run: |
+          case "${{ inputs.preset }}" in
+            duo-portrait)  W=1350; H=1800 ;;
+            duo2-portrait) W=1344; H=1892 ;;
+          esac
+          R=$(( H > 2048 ? 2048 : H ))
+          sed -i -E "s/^(#define PHONE_WIDTH +)[0-9]+/\1$W/; s/^(#define PHONE_HEIGHT +)[0-9]+/\1$H/; s/^(#define RAMFB_HEIGHT +)[0-9]+/\1$R/" arch/arm64/boot/src/ramfb.c
+
+      - name: Host packages
+        run: |
+          for i in 1 2 3; do sudo timeout 600 scripts/setup-ubuntu.sh kernel loader && break; sleep $((i*30)); done
+          sudo apt-get update
+          sudo apt-get install -y uuid-dev qemu-system-arm qemu-efi-aarch64
+
+      - name: iPhoneOS16.5 SDK headers
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../sdks
+          git -C ../sdks sparse-checkout set iPhoneOS16.5.sdk
+
+      - name: Kernel
+        run: |
+          export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
+          export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk
+          export TOOLCHAIN=llvm
+          kernel/build.sh -j"$(nproc)"
+
+      - name: Loader and payload for QEMU's virt board
+        run: |
+          arch/arm64/boot/build.sh
+          tools/image.py build --board qemu-virt --defconfig debug
+          mkdir -p out
+          tools/image.py extract build/images/qemu-virt/qemu-virt.payload --payload out/payload.bin --loader out/BOOTAA64.EFI
+          ls -lh out
+
+      - name: Test boot in CI QEMU & inspect window.c
+        run: |
+          timeout 60 tools/qemu-kernel.sh --image build/images/qemu-virt/qemu-virt.payload --seconds 35 --log out/ci-qemu.log || true
+          echo "=== CI QEMU SERIAL LOG ==="
+          cat out/ci-qemu.log || true
+          echo "=== arch/arm64/boot/src/window.c ==="
+          cat arch/arm64/boot/src/window.c || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-windows-files
+          path: out/
