@@ -18,6 +18,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Check kernel/build.sh toolchain expectations
+        run: |
+          grep -n -C 5 -E "Mach-O tools|TOOLCHAIN|cctools|ld64|CCTOOLS" kernel/build.sh | head -n 100 || true
+
       - name: Make room on the runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -37,7 +41,23 @@ jobs:
         run: |
           for i in 1 2 3; do sudo timeout 600 scripts/setup-ubuntu.sh kernel loader && break; sleep $((i*30)); done
           sudo apt-get update
-          sudo apt-get install -y uuid-dev libbsd-dev libssl-dev zlib1g-dev libxml2-dev bison flex autoconf automake libtool pkg-config libblocksruntime-dev libdispatch-dev
+          sudo apt-get install -y uuid-dev libbsd-dev libssl-dev zlib1g-dev libxml2-dev bison flex autoconf automake libtool pkg-config cmake ninja-build libblocksruntime-dev
+
+      - name: Build libdispatch from source (required by cctools-port)
+        run: |
+          git clone --depth 1 https://github.com/swiftlang/swift-corelibs-libdispatch.git ../libdispatch
+          cmake -S ../libdispatch -B ../libdispatch/build -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DCMAKE_C_FLAGS="-Wno-error" \
+            -DCMAKE_CXX_FLAGS="-Wno-error" \
+            -DENABLE_SWIFT=OFF \
+            -DBUILD_TESTING=OFF
+          cmake --build ../libdispatch/build -j"$(nproc)"
+          sudo cmake --install ../libdispatch/build
+          sudo ldconfig
 
       - name: Build cctools-port (Clang + no LTO)
         run: |
@@ -45,14 +65,17 @@ jobs:
           git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git ../cctools-port
           cd ../cctools-port/cctools
           [ -x ./configure ] || ./autogen.sh
-          CC=clang CXX=clang++ CFLAGS="-O2 -Wno-error" CXXFLAGS="-O2 -Wno-error" \
+          CC=clang CXX=clang++ \
+            CPPFLAGS="-I/usr/local/include" \
+            CFLAGS="-O2 -Wno-error" \
+            CXXFLAGS="-O2 -Wno-error" \
+            LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib" \
             ./configure --prefix=/usr/local/cctools --target=arm64-apple-darwin --disable-lto-support \
             2>&1 | tee configure.log || { tail -n 60 configure.log; exit 1; }
           make -j"$(nproc)" 2>&1 | tee make.log || { tail -n 80 make.log; exit 1; }
           sudo make install
           sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-* /usr/local/bin/
           sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-ld /usr/local/bin/ld64
-          sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-ld /usr/local/cctools/bin/ld64
           ls -la /usr/local/cctools/bin
 
       - name: iPhoneOS16.5 SDK headers
@@ -68,8 +91,6 @@ jobs:
 
           set -o pipefail
           kernel/build.sh -j"$(nproc)" 2>&1 | tee kernel-build.log || {
-            echo "=== kernel/build.sh TOOLCHAIN AYARLARI ==="
-            grep -n -C 5 -E "Mach-O tools|TOOLCHAIN|cctools|ld64|CCTOOLS" kernel/build.sh | head -n 100 || true
             mkdir -p error-logs
             cp kernel-build.log error-logs/ 2>/dev/null || true
             cp ../xnu-12377-hakios-deps/*.log error-logs/ 2>/dev/null || true
@@ -81,8 +102,7 @@ jobs:
           }
 
           if grep -q "Do not boot it" kernel-build.log; then
-            echo "HATA: build.sh hala ld64.lld kullaniyor! Asagidaki TOOLCHAIN bolumunu paylasin:"
-            grep -n -C 5 -E "Mach-O tools|TOOLCHAIN|cctools|ld64|CCTOOLS" kernel/build.sh | head -n 100 || true
+            echo "HATA: build.sh hala ld64.lld kullaniyor! En ustteki 'Check kernel/build.sh toolchain expectations' adiminin ciktisini paylasin."
             exit 1
           fi
 
