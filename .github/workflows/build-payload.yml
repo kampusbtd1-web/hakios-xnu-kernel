@@ -18,14 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Inspect loader PAC & build scripts
+      - name: Read qemu-kernel.sh, boot/build.sh and run.c
         run: |
-          echo "=== 1. tools/qemu-kernel.sh ==="
-          cat tools/qemu-kernel.sh 2>/dev/null || echo "yok"
-          echo "=== 2. Documentation/building.md ==="
-          cat Documentation/building.md 2>/dev/null || echo "yok"
-          echo "=== 3. arch/arm64/boot/ pac & boot_args kodu ==="
-          grep -rn -C 15 -E "no __TEXT segment|boot arguments are" arch/arm64/boot/ || true
-          echo "=== 4. tools/image.py ==="
-          head -n 120 tools/image.py 2>/dev/null || echo "yok"
+          echo "================ tools/qemu-kernel.sh ================"
+          cat tools/qemu-kernel.sh
+          echo "================ arch/arm64/boot/build.sh ================"
+          cat arch/arm64/boot/build.sh
+          echo "================ arch/arm64/boot/src/run.c (220-380) ================"
+          sed -n '220,380p' arch/arm64/boot/src/run.c
           exit 1
