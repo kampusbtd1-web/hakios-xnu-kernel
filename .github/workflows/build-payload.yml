@@ -18,12 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Read qemu-kernel.sh, boot/build.sh and run.c
+      - name: Read build.config.qemu, conventions.h and run.c (1-225)
         run: |
-          echo "================ tools/qemu-kernel.sh ================"
-          cat tools/qemu-kernel.sh
-          echo "================ arch/arm64/boot/build.sh ================"
-          cat arch/arm64/boot/build.sh
-          echo "================ arch/arm64/boot/src/run.c (220-380) ================"
-          sed -n '220,380p' arch/arm64/boot/src/run.c
+          echo "================ build.config.qemu ================"
+          cat build.config.qemu
+          echo "================ build.config.loader ================"
+          cat build.config.loader
+          echo "================ arch/arm64/boot/src/conventions.h ================"
+          cat arch/arm64/boot/src/conventions.h
+          echo "================ arch/arm64/boot/src/run.c (1-225) ================"
+          sed -n '1,225p' arch/arm64/boot/src/run.c
           exit 1
