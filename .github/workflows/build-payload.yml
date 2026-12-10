@@ -1,6 +1,3 @@
-# Depoyu fork'layin, bu dosyayi fork'ta .github/workflows/build-payload.yml olarak ekleyin,
-# Actions -> "build-payload" -> Run workflow. Bitince "hakios-windows-files" artifact'ini indirin.
-# (Linux gerektiren derleme bulutta yapilir; Windows'ta WSL/Linux gerekmez.)
 name: build-payload
 on:
   workflow_dispatch:
@@ -10,18 +7,22 @@ on:
         type: choice
         default: iphone-x
         options: [iphone-x, duo-portrait, duo2-portrait]
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
       - uses: actions/checkout@v5
+
       - name: Make room on the runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
+
       - name: Screen shape
         if: inputs.preset != 'iphone-x'
         run: |
@@ -31,18 +32,35 @@ jobs:
           esac
           R=$(( H > 2048 ? 2048 : H ))
           sed -i -E "s/^(#define PHONE_WIDTH +)[0-9]+/\1$W/; s/^(#define PHONE_HEIGHT +)[0-9]+/\1$H/; s/^(#define RAMFB_HEIGHT +)[0-9]+/\1$R/" arch/arm64/boot/src/ramfb.c
+
       - name: Host packages (the repo's own script)
         run: |
           for i in 1 2 3; do sudo timeout 600 scripts/setup-ubuntu.sh kernel loader && exit 0; sleep $((i*30)); done; exit 1
+
       - name: iPhoneOS16.5 SDK headers
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../sdks
           git -C ../sdks sparse-checkout set iPhoneOS16.5.sdk
+          ls -la ../sdks/iPhoneOS16.5.sdk
+
       - name: Kernel
         run: |
           export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
           export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk TOOLCHAIN=llvm
-          kernel/build.sh -j"$(nproc)"
+          kernel/build.sh -j"$(nproc)" || {
+            echo "================ EXPORTHDRS LOG (SON 150 SATIR) ================"
+            tail -n 150 ../xnu-12377-hakios-deps/exporthdrs.log 2>/dev/null || echo "exporthdrs.log bulunamadi"
+            exit 1
+          }
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-error-logs
+          path: ../xnu-12377-hakios-deps/*.log
+          if-no-files-found: ignore
+
       - name: Loader and payload for QEMU's virt board
         run: |
           arch/arm64/boot/build.sh
@@ -50,6 +68,7 @@ jobs:
           mkdir -p out
           tools/image.py extract build/images/qemu-virt/qemu-virt.payload --payload out/payload.bin --loader out/BOOTAA64.EFI
           ls -l out
+
       - uses: actions/upload-artifact@v4
         with:
           name: hakios-windows-files
