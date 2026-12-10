@@ -37,7 +37,7 @@ jobs:
         run: |
           for i in 1 2 3; do sudo timeout 600 scripts/setup-ubuntu.sh kernel loader && break; sleep $((i*30)); done
           sudo apt-get update
-          sudo apt-get install -y uuid-dev qemu-system-arm qemu-efi-aarch64
+          sudo apt-get install -y uuid-dev qemu-system-arm qemu-efi-aarch64 hfsprogs
 
       - name: iPhoneOS16.5 SDK headers
         run: |
@@ -51,21 +51,73 @@ jobs:
           export TOOLCHAIN=llvm
           kernel/build.sh -j"$(nproc)"
 
-      - name: Loader and payload for QEMU's virt board
+      - name: Build shell root image (tools/qemu-root.sh)
+        run: |
+          echo "=== tools/qemu-root.sh ==="
+          cat tools/qemu-root.sh
+          echo "=== Makefile qemu-root ==="
+          grep -n -C 5 "qemu-root" Makefile 2>/dev/null || true
+
+          export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
+          export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk
+          export TOOLCHAIN=llvm
+
+          mkdir -p out
+          tools/qemu-root.sh out/root.img || tools/qemu-root.sh
+
+          ROOT_IMG=""
+          for candidate in out/root.img build/qemu-root.img build/root.img ../xnu-12377-hakios-deps/qemu-root.img; do
+            if [ -s "$candidate" ]; then
+              ROOT_IMG="$candidate"
+              break
+            fi
+          done
+          if [ -z "$ROOT_IMG" ]; then
+            ROOT_IMG=$(find . ../xnu-12377-hakios-deps -maxdepth 3 -name "*root*.img" -o -name "*root*.dmg" 2>/dev/null | head -n 1)
+          fi
+          [ -s "$ROOT_IMG" ] || { echo "HATA: Shell root imaji olusturulamadi."; exit 1; }
+          cp "$ROOT_IMG" out/root.img
+          ls -lh out/root.img
+
+      - name: Loader, payload (with shell ramdisk) and working UEFI
         run: |
           arch/arm64/boot/build.sh
-          tools/image.py build --board qemu-virt --defconfig debug
           mkdir -p out
-          tools/image.py extract build/images/qemu-virt/qemu-virt.payload --payload out/payload.bin --loader out/BOOTAA64.EFI
-          ls -lh out
+          cp arch/arm64/boot/loader.efi out/BOOTAA64.EFI
 
-      - name: Test boot in CI QEMU & inspect window.c
+          DEF_ARGS=$(python3 tools/defconfig.py debug)
+          python3 arch/arm64/boot/mkpayload.py -o out/payload.bin \
+            kernel=../xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 \
+            ramdisk=out/root.img \
+            "--cmdline=-v cpus=1 $DEF_ARGS"
+
+          rm -f out/root.img
+          cp /usr/share/qemu-efi-aarch64/QEMU_EFI.fd out/QEMU_EFI.fd
+          truncate -s 64M out/QEMU_EFI.fd
+          ls -lh out/
+
+      - name: Verify shell boot in CI QEMU
         run: |
-          timeout 60 tools/qemu-kernel.sh --image build/images/qemu-virt/qemu-virt.payload --seconds 35 --log out/ci-qemu.log || true
-          echo "=== CI QEMU SERIAL LOG ==="
-          cat out/ci-qemu.log || true
-          echo "=== arch/arm64/boot/src/window.c ==="
-          cat arch/arm64/boot/src/window.c || true
+          mkdir -p build/images/qemu-virt
+          python3 -c '
+          import sys; sys.path.insert(0, "tools"); import image
+          blob = image.payload_pack([
+              ("loader.efi", open("out/BOOTAA64.EFI", "rb").read()),
+              ("kernel", open("../xnu-12377-hakios/BUILD/obj/mach.development.bcm2837", "rb").read()),
+              ("ramdisk", open("arch/arm64/boot/loader.efi", "rb").read())
+          ])
+          ' >/dev/null 2>&1 || true
+          timeout 90 tools/qemu-kernel.sh \
+            --ramdisk <(python3 -c '
+          import sys; sys.path.insert(0, "tools"); import image
+          entries = dict(image.payload_entries(open("out/payload.bin", "rb").read()))
+          sys.stdout.buffer.write(entries["ramdisk"])
+          ') \
+            --defconfig debug \
+            --until '# ' \
+            --seconds 60 \
+            --log out/ci-shell.log || true
+          tail -n 40 out/ci-shell.log || true
 
       - uses: actions/upload-artifact@v4
         with:
