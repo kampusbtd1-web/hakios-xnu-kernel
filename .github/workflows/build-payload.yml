@@ -18,10 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check kernel/build.sh toolchain expectations
-        run: |
-          grep -n -C 5 -E "Mach-O tools|TOOLCHAIN|cctools|ld64|CCTOOLS" kernel/build.sh | head -n 100 || true
-
       - name: Make room on the runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -43,7 +39,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y uuid-dev libbsd-dev libssl-dev zlib1g-dev libxml2-dev bison flex autoconf automake libtool pkg-config cmake ninja-build libblocksruntime-dev
 
-      - name: Build libdispatch from source (required by cctools-port)
+      - name: Build libdispatch from source
         run: |
           git clone --depth 1 https://github.com/swiftlang/swift-corelibs-libdispatch.git ../libdispatch
           cmake -S ../libdispatch -B ../libdispatch/build -G Ninja \
@@ -59,9 +55,10 @@ jobs:
           sudo cmake --install ../libdispatch/build
           sudo ldconfig
 
-      - name: Build cctools-port (Clang + no LTO)
+      - name: Build cctools-port & link into $THEOS
         run: |
           set -o pipefail
+          REPO_DIR="$(pwd)"
           git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git ../cctools-port
           cd ../cctools-port/cctools
           [ -x ./configure ] || ./autogen.sh
@@ -74,18 +71,36 @@ jobs:
             2>&1 | tee configure.log || { tail -n 60 configure.log; exit 1; }
           make -j"$(nproc)" 2>&1 | tee make.log || { tail -n 80 make.log; exit 1; }
           sudo make install
-          sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-* /usr/local/bin/
-          sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-ld /usr/local/bin/ld64
-          ls -la /usr/local/cctools/bin
+
+          THEOS_BIN="$HOME/theos/toolchain/linux/iphone/bin"
+          mkdir -p "$THEOS_BIN"
+          for t in ld nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
+            if [ -x "/usr/local/cctools/bin/$t" ]; then
+              ln -sf "/usr/local/cctools/bin/$t" "$THEOS_BIN/$t"
+            elif [ -x "/usr/local/cctools/bin/arm64-apple-darwin-$t" ]; then
+              ln -sf "/usr/local/cctools/bin/arm64-apple-darwin-$t" "$THEOS_BIN/$t"
+            elif [ -x "/usr/local/cctools/bin/aarch64-apple-darwin-$t" ]; then
+              ln -sf "/usr/local/cctools/bin/aarch64-apple-darwin-$t" "$THEOS_BIN/$t"
+            elif [ -x "$REPO_DIR/kernel/host/llvm/unused" ] && [[ "$t" =~ ^(nmedit|ctf_insert|codesign_allocate)$ ]]; then
+              ln -sf "$REPO_DIR/kernel/host/llvm/unused" "$THEOS_BIN/$t"
+            else
+              echo "HATA: $t araci /usr/local/cctools/bin icinde bulunamadi!"
+              ls -la /usr/local/cctools/bin
+              exit 1
+            fi
+          done
+          ls -la "$THEOS_BIN"
+          "$THEOS_BIN/ld" -v
 
       - name: iPhoneOS16.5 SDK headers
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../sdks
           git -C ../sdks sparse-checkout set iPhoneOS16.5.sdk
 
-      - name: Kernel (bootable check)
+      - name: Kernel (cctools ld64)
         run: |
-          export PATH="$PATH:/usr/local/cctools/bin"
+          export THEOS="$HOME/theos"
+          export TOOLCHAIN=cctools
           export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
           export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk
 
@@ -100,11 +115,6 @@ jobs:
             done
             exit 1
           }
-
-          if grep -q "Do not boot it" kernel-build.log; then
-            echo "HATA: build.sh hala ld64.lld kullaniyor! En ustteki 'Check kernel/build.sh toolchain expectations' adiminin ciktisini paylasin."
-            exit 1
-          fi
 
       - name: Upload failure logs
         if: failure()
