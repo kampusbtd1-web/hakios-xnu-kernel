@@ -33,32 +33,52 @@ jobs:
           R=$(( H > 2048 ? 2048 : H ))
           sed -i -E "s/^(#define PHONE_WIDTH +)[0-9]+/\1$W/; s/^(#define PHONE_HEIGHT +)[0-9]+/\1$H/; s/^(#define RAMFB_HEIGHT +)[0-9]+/\1$R/" arch/arm64/boot/src/ramfb.c
 
-      - name: Host packages (the repo's own script + cctools/XNU build deps)
+      - name: Host packages & build dependencies
         run: |
           for i in 1 2 3; do sudo timeout 600 scripts/setup-ubuntu.sh kernel loader && break; sleep $((i*30)); done
           sudo apt-get update
-          sudo apt-get install -y uuid-dev libbsd-dev libssl-dev zlib1g-dev libxml2-dev bison flex cmake ninja-build autoconf automake libtool pkg-config
+          sudo apt-get install -y uuid-dev libbsd-dev libssl-dev zlib1g-dev libxml2-dev bison flex autoconf automake libtool pkg-config
+
+      - name: Build cctools-port (real ld64 for bootable XNU)
+        run: |
+          git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git ../cctools-port
+          cd ../cctools-port/cctools
+          ./configure --prefix=/usr/local/cctools --target=arm64-apple-darwin
+          make -j"$(nproc)"
+          sudo make install
+          sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-ld /usr/local/cctools/bin/ld64
+          ls -la /usr/local/cctools/bin
 
       - name: iPhoneOS16.5 SDK headers
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../sdks
           git -C ../sdks sparse-checkout set iPhoneOS16.5.sdk
 
-      - name: Kernel (cctools ld64 - bootable)
+      - name: Kernel (bootable check)
         run: |
+          echo "=== kernel/build.sh TOOLCHAIN MANTIGI ==="
+          grep -n -C 3 -E "Mach-O tools|TOOLCHAIN|cctools|ld64" kernel/build.sh | head -n 80 || true
+
+          export PATH="$PATH:/usr/local/cctools/bin"
           export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
           export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk
-          kernel/build.sh -j"$(nproc)" || {
-            echo "=== TOOLCHAIN AYARLARI (build.sh) ==="
-            grep -nE "TOOLCHAIN|cctools|ld64" kernel/build.sh | head -n 40 || true
+
+          set -o pipefail
+          kernel/build.sh -j"$(nproc)" 2>&1 | tee kernel-build.log || {
             mkdir -p error-logs
+            cp kernel-build.log error-logs/ 2>/dev/null || true
             cp ../xnu-12377-hakios-deps/*.log error-logs/ 2>/dev/null || true
             for f in error-logs/*.log; do
-              echo "================ $f (SON 100 SATIR) ================"
-              tail -n 100 "$f"
+              echo "================ $f (SON 80 SATIR) ================"
+              tail -n 80 "$f"
             done
             exit 1
           }
+
+          if grep -q "Do not boot it" kernel-build.log; then
+            echo "HATA: build.sh hala ld64.lld kullaniyor! Yukaridaki TOOLCHAIN MANTIGI ciktisini kontrol edin."
+            exit 1
+          fi
 
       - name: Upload failure logs
         if: failure()
@@ -74,7 +94,7 @@ jobs:
           tools/image.py build --board qemu-virt --defconfig debug
           mkdir -p out
           tools/image.py extract build/images/qemu-virt/qemu-virt.payload --payload out/payload.bin --loader out/BOOTAA64.EFI
-          ls -l out
+          ls -lh out
 
       - uses: actions/upload-artifact@v4
         with:
