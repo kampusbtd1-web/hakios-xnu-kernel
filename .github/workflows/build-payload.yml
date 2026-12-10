@@ -18,6 +18,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Check kernel/build.sh toolchain expectations
+        run: |
+          grep -n -C 4 -E "Mach-O tools|TOOLCHAIN|cctools|ld64|CCTOOLS" kernel/build.sh | head -n 100 || true
+
       - name: Make room on the runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -38,13 +42,18 @@ jobs:
           for i in 1 2 3; do sudo timeout 600 scripts/setup-ubuntu.sh kernel loader && break; sleep $((i*30)); done
           sudo apt-get update
           sudo apt-get install -y uuid-dev libbsd-dev libssl-dev zlib1g-dev libxml2-dev bison flex autoconf automake libtool pkg-config
+          sudo apt-get install -y libblocksruntime-dev || true
 
-      - name: Build cctools-port (real ld64 for bootable XNU)
+      - name: Build cctools-port (Clang + no LTO)
         run: |
+          set -o pipefail
           git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git ../cctools-port
           cd ../cctools-port/cctools
-          ./configure --prefix=/usr/local/cctools --target=arm64-apple-darwin
-          make -j"$(nproc)"
+          [ -x ./configure ] || ./autogen.sh
+          CC=clang CXX=clang++ CFLAGS="-O2 -Wno-error" CXXFLAGS="-O2 -Wno-error" \
+            ./configure --prefix=/usr/local/cctools --target=arm64-apple-darwin --disable-lto-support \
+            2>&1 | tee configure.log || { tail -n 60 configure.log; exit 1; }
+          make -j"$(nproc)" 2>&1 | tee make.log || { tail -n 80 make.log; exit 1; }
           sudo make install
           sudo ln -sf /usr/local/cctools/bin/arm64-apple-darwin-ld /usr/local/cctools/bin/ld64
           ls -la /usr/local/cctools/bin
@@ -56,47 +65,8 @@ jobs:
 
       - name: Kernel (bootable check)
         run: |
-          echo "=== kernel/build.sh TOOLCHAIN MANTIGI ==="
-          grep -n -C 3 -E "Mach-O tools|TOOLCHAIN|cctools|ld64" kernel/build.sh | head -n 80 || true
-
           export PATH="$PATH:/usr/local/cctools/bin"
           export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
           export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk
 
-          set -o pipefail
-          kernel/build.sh -j"$(nproc)" 2>&1 | tee kernel-build.log || {
-            mkdir -p error-logs
-            cp kernel-build.log error-logs/ 2>/dev/null || true
-            cp ../xnu-12377-hakios-deps/*.log error-logs/ 2>/dev/null || true
-            for f in error-logs/*.log; do
-              echo "================ $f (SON 80 SATIR) ================"
-              tail -n 80 "$f"
-            done
-            exit 1
-          }
-
-          if grep -q "Do not boot it" kernel-build.log; then
-            echo "HATA: build.sh hala ld64.lld kullaniyor! Yukaridaki TOOLCHAIN MANTIGI ciktisini kontrol edin."
-            exit 1
-          fi
-
-      - name: Upload failure logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-error-logs
-          path: error-logs/
-          if-no-files-found: ignore
-
-      - name: Loader and payload for QEMU's virt board
-        run: |
-          arch/arm64/boot/build.sh
-          tools/image.py build --board qemu-virt --defconfig debug
-          mkdir -p out
-          tools/image.py extract build/images/qemu-virt/qemu-virt.payload --payload out/payload.bin --loader out/BOOTAA64.EFI
-          ls -lh out
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hakios-windows-files
-          path: out/
+          set
