@@ -69,4 +69,40 @@ jobs:
           export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
           export DARWIN_SDK=$(cd .. && pwd)/sdks/iPhoneOS16.5.sdk
 
-          set
+          set -o pipefail
+          kernel/build.sh -j"$(nproc)" 2>&1 | tee kernel-build.log || {
+            mkdir -p error-logs
+            cp kernel-build.log error-logs/ 2>/dev/null || true
+            cp ../xnu-12377-hakios-deps/*.log error-logs/ 2>/dev/null || true
+            for f in error-logs/*.log; do
+              echo "================ $f (SON 80 SATIR) ================"
+              tail -n 80 "$f"
+            done
+            exit 1
+          }
+
+          if grep -q "Do not boot it" kernel-build.log; then
+            echo "HATA: build.sh hala ld64.lld kullaniyor! Ilk adimdaki TOOLCHAIN ciktisini paylasin."
+            exit 1
+          fi
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-error-logs
+          path: error-logs/
+          if-no-files-found: ignore
+
+      - name: Loader and payload for QEMU's virt board
+        run: |
+          arch/arm64/boot/build.sh
+          tools/image.py build --board qemu-virt --defconfig debug
+          mkdir -p out
+          tools/image.py extract build/images/qemu-virt/qemu-virt.payload --payload out/payload.bin --loader out/BOOTAA64.EFI
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-windows-files
+          path: out/
