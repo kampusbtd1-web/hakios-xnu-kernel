@@ -1,11 +1,11 @@
-name: Build HakiOS Shell Artifacts
+name: Build Minimal XNU Shell
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-shell-files:
-    runs-on: ubuntu-24.04
+  build:
+    runs-on: macos-14
 
     steps:
       - name: Checkout repo
@@ -13,51 +13,42 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install build dependencies
+      - name: Install tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang lld llvm python3 python3-pip \
-            cmake ninja-build git curl unzip cpio lz4 \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          brew install llvm lld ninja cmake python3
 
-      - name: Prepare workspace
+      - name: Build UEFI loader
         run: |
-          mkdir -p out work
+          make -C arch/arm64/boot loader.efi
 
-      # Eğer XNU kernel veya IPSW dosyalarını URL / Release'ten çekiyorsan burayı aktif et:
-      # - name: Download kernel & IPSW components
-      #   run: |
-      #     curl -L "${{ secrets.KERNEL_URL }}" -o work/mach.development.bcm2837
-      #     curl -L "${{ secrets.DEVICETREE_URL }}" -o work/DeviceTree.bin
-      #     curl -L "${{ secrets.ROOTFS_URL }}" -o work/root26-darwin.apfs
-
-      - name: Build UEFI loader (loader.efi)
+      - name: Build minimal static shell (init / sh)
         run: |
-          make -C arch/arm64/boot loader.efi || true
-          cp arch/arm64/boot/loader.efi out/loader.efi
+          mkdir -p out/rootfs/sbin out/rootfs/bin out/rootfs/dev
+          # Minimal static init veya shell ikilisini derleyip rootfs içine koy
+          # Örn: clang -target arm64-apple-ios16.5 -isysroot "$SDK" ... -o out/rootfs/sbin/launchd
+          # Eğer repoda hazır shell/init Makefile'ı varsa:
+          # make -C userland init sh
 
-      - name: Build identity.bin and shell payload.bin
+      - name: Create minimal APFS ramdisk (IPSW olmadan)
         run: |
-          if python3 -c 'import sys; sys.exit(0 if open(sys.argv[1],"rb").read(4)==b"IDNT" else 1)' work/DeviceTree.bin; then
-            cp work/DeviceTree.bin out/identity.bin
-          else
-            python3 arch/arm64/boot/mkidentity.py --blob out/identity.bin work/DeviceTree.bin
-          fi
+          python3 tools/apfs/mkapfs.py -o out/root-shell.apfs "Root=out/rootfs"
 
+      - name: Build identity and payload.bin
+        run: |
+          python3 arch/arm64/boot/mkidentity.py --blob out/identity.bin arch/arm64/boot/qemu-virt.dtb || true
           python3 arch/arm64/boot/mkpayload.py \
             -o out/payload.bin \
-            kernel=work/mach.development.bcm2837 \
-            ramdisk=work/root26-darwin.apfs \
+            kernel=BUILD/obj/mach.development.bcm2837 \
+            ramdisk=out/root-shell.apfs \
             identity=out/identity.bin \
-            --cmdline "-v -s cpus=1 virtio_net=1 virtio_blk=1"
+            --cmdline "-v -s cpus=1 virtio_blk=1"
 
-          cp work/mach.development.bcm2837 out/
-          cp work/root26-darwin.apfs out/
-
-      - name: Upload shell boot artifacts
+      - name: Upload shell artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: hakios-shell-artifacts
-          path: out/
-          retention-days: 7
+          name: xnu-shell-only
+          path: |
+            arch/arm64/boot/loader.efi
+            out/root-shell.apfs
+            out/identity.bin
+            out/payload.bin
