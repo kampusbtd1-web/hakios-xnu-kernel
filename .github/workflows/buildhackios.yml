@@ -1,0 +1,63 @@
+name: Build HakiOS Shell Artifacts
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-shell-files:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang lld llvm python3 python3-pip \
+            cmake ninja-build git curl unzip cpio lz4 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Prepare workspace
+        run: |
+          mkdir -p out work
+
+      # Eğer XNU kernel veya IPSW dosyalarını URL / Release'ten çekiyorsan burayı aktif et:
+      # - name: Download kernel & IPSW components
+      #   run: |
+      #     curl -L "${{ secrets.KERNEL_URL }}" -o work/mach.development.bcm2837
+      #     curl -L "${{ secrets.DEVICETREE_URL }}" -o work/DeviceTree.bin
+      #     curl -L "${{ secrets.ROOTFS_URL }}" -o work/root26-darwin.apfs
+
+      - name: Build UEFI loader (loader.efi)
+        run: |
+          make -C arch/arm64/boot loader.efi || true
+          cp arch/arm64/boot/loader.efi out/loader.efi
+
+      - name: Build identity.bin and shell payload.bin
+        run: |
+          if python3 -c 'import sys; sys.exit(0 if open(sys.argv[1],"rb").read(4)==b"IDNT" else 1)' work/DeviceTree.bin; then
+            cp work/DeviceTree.bin out/identity.bin
+          else
+            python3 arch/arm64/boot/mkidentity.py --blob out/identity.bin work/DeviceTree.bin
+          fi
+
+          python3 arch/arm64/boot/mkpayload.py \
+            -o out/payload.bin \
+            kernel=work/mach.development.bcm2837 \
+            ramdisk=work/root26-darwin.apfs \
+            identity=out/identity.bin \
+            --cmdline "-v -s cpus=1 virtio_net=1 virtio_blk=1"
+
+          cp work/mach.development.bcm2837 out/
+          cp work/root26-darwin.apfs out/
+
+      - name: Upload shell boot artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakios-shell-artifacts
+          path: out/
+          retention-days: 7
